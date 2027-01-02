@@ -1,0 +1,60 @@
+name: RelayProof verification
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  python-native-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pip install -r requirements.txt
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: make test
+      - run: python -m scripts.benchmark
+      - run: python -m scripts.http_smoke
+      - run: python -m scripts.worker_smoke
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m scripts.browser_smoke
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pip install -r requirements.txt
+      - run: make build
+      - run: cd worker && go test -race ./... && go build -o ../build/relayproof-worker .
+      - run: python -m scripts.worker_smoke --worker-binary build/relayproof-worker
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: docker compose -p relayproof-ci up --build -d --wait
+      - run: python -m scripts.worker_smoke --base http://127.0.0.1:8000
+      - if: always()
+        run: docker compose -p relayproof-ci logs --no-color
+      - if: always()
+        run: docker compose -p relayproof-ci down -v

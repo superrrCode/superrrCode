@@ -1,0 +1,11 @@
+{
+  "worker_http_smoke": "passed",
+  "cases": 6,
+  "done": 4,
+  "denied": 2,
+  "effects": 4,
+  "duplicate_effects": 0,
+  "corrupt_trace_records": 0,
+  "observed_retry": true,
+  "observed_crash_recovery": true
+}

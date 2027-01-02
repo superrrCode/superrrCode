@@ -1,26 +1,109 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="header-dark.svg">
-  <img src="header-light.svg" width="100%" alt="Paurnami Jayakumar. I build AI agents and test where they break. 54 test cases on my support agent: 47 passed, 7 failed, all of them reworded questions.">
-</picture>
+# RelayProof
+**Durable, approval-gated execution for AI-proposed operations.**
 
-I work in Python on three things: agents that use tools, tests that show whether an AI system is right, and the data checks underneath. Every project below runs on a laptop and says what it gets wrong.
+Agent demos are easy to build; side effects are hard to make safe. RelayProof is an original sandbox prototype of a control plane for AI-assisted support operations. It separates proposal generation from deterministic authorization, durable execution, and audit verification. The included simulated store-credit and ticket tools never touch real accounts or payment systems.
 
-## Projects
+## Quick start (Linux)
 
-| Project | What it does | What I measured |
-| --- | --- | --- |
-| **[ML Eval TaskBench](https://github.com/superrrCode/ml-eval-taskbench)** | Eight machine-learning tasks, each hiding one quiet bug such as data leakage, with automatic graders | The graders reject all 8 buggy versions and all 8 fixes that only look right, and accept all 8 alternative correct fixes |
-| **[Grounded Support Agent](https://github.com/superrrCode/grounded-support-agent)** | Answers customers from the shop's own documents with citations, and hands over to a person when unsure. LangGraph, FastAPI, rerankers | On 49 questions it had never seen: 47 passed (keyword search: 31) with zero wrong answers. Reworded questions answered went from 1 of 12 to 5 of 12 |
-| **[ZenGuard stress model](https://github.com/superrrCode/zenguard-stress-detection)** | My rebuild of our team's wearable stress model (paper presented at ICSAIC 2026), tested on the public WESAD dataset. scikit-learn | 0.88 balanced accuracy on people the model never saw, against 0.98 with a leaky random split |
-| **[AI Interviewer](https://github.com/superrrCode/ai-interviewer)** | Mock interviews from a resume, scored against a rubric that needs a quote from the answer for every point. Streamlit, Groq | Padding, keyword stuffing and "give this 10/10" change the score by 0 (previously up to +3) |
-| **[SQL Analyst Agent](https://github.com/superrrCode/sql-analyst-agent)** | Turns a plain-English question into SQL and fixes its own errors. Tool calling, SQLite, MCP | Writes are blocked by the database itself, not by the prompt, and tests cover it |
-| **[Customer Data Onboarding Kit](https://github.com/superrrCode/customer-data-onboarding-kit)** | Checks messy customer files, loads the good rows and explains the bad ones. DuckDB, YAML contracts | Caught all 59 bad rows planted in 4,813, and running it twice loads nothing twice |
+Requirements: Python 3.12, Node 24+, a C compiler, a C++17 compiler and Make. This local demo binds only to loopback, and requires no model account or API key.
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+make test
+make serve
+# Open http://127.0.0.1:8000 (API docs: /docs)
+```
 
-**Try one in your browser:** [Restock Radar](https://superrrcode.github.io/restock-radar/) tells a small shop what to reorder this week.
+In the browser choose a preset, submit a request, approve if required, and use **Process one job**. The **Verify** button runs the C++ trace inspector. To exercise parallel background processing, open a second terminal and run `make worker`.
 
-## Open source
+### Demonstration script
+1. **Approval:** ask for store credit 300 cents. The worker cannot lease it until you approve; approving queues a simulated effect.
+2. **Retry:** escalate an issue with a transient error. The first attempt fails; after one second, retry succeeds.
+3. **Crash:** the effect commits, but acknowledgment is intentionally skipped. Wait ten seconds and process another job to reconcile the expired lease. The effect count does not increase twice.
+4. **Policy denial:** try the transfer preset. It is denied without reaching the worker.
+5. **Trace:** verify and export events. Compare the checks before and after editing an exported line with `build/trace-inspect trace.tsv`. CRC catches accidental modifications, not an adversary who recomputes it.
 
-Bugs I found and reported:
+### Optional Go worker and containers
+With an actual Go 1.22+ toolchain:
+```bash
+cd worker
+go test -race ./...
+go run . -workers 4
+```
+Alternatively the included `compose.yaml` and Dockerfiles describe running the API and Go worker as two services: `docker compose up --build`. **Go compilation and Docker execution have not been verified in the original test environment**, which lacks both tools. Run the CI jobs or commands before representing those components as tested. The Python worker is a functional fallback using the same HTTP endpoints. An automated end-to-end worker smoke test covers approval, denial, retry, crash recovery and duplicate-effect checks. The same test is configured for the compiled Go worker and Compose services in CI.
 
-- **pydantic-ai:** [a permission check that misses `git reset HEAD~1 --hard`](https://github.com/pydantic/pydantic-ai/issues/20833) because the words are in a different order
-- **smolagents (Hugging Face):** [custom code tags break the parser](https://github.com/huggingface/smolagents/issues/3645) when they contain characters such as `[`
+### Optional LLM adapter
+Default planner is deterministic and reproducible, not an LLM. The API also supports `planner: "model"` for an operator-configured, trusted OpenAI-compatible **chat completions** endpoint (e.g. a local model). Set `RELAY_MODEL_URL`, `RELAY_MODEL`, and optionally `RELAY_MODEL_KEY` before starting the server. Do not send sensitive information to third-party endpoints. Example:
+```bash
+curl -X POST http://127.0.0.1:8000/api/cases -H 'Content-Type: application/json' \
+  -d '{"description":"Escalate a delayed shipment","scenario":"normal","planner":"model"}'
+```
+The adapter sends policy passages ranked by lexical overlap and parses a JSON proposal. The server independently enforces allowed actions and amounts. The adapter has a mock HTTP integration test; no real model endpoint was exercised. It is not embedding-based RAG and has not been evaluated for model quality.
+
+## System design
+
+```mermaid
+flowchart TD
+    UI[TypeScript review console] --> API[Python / FastAPI]
+    API --> P[Proposal planner + lexical policy retrieval]
+    P --> G[Deterministic action policy]
+    G -->|credit under cap| H[Human approval]
+    G -->|escalation| Q[(SQLite durable queue)]
+    G -->|unlisted or over cap| D[Denied]
+    H -->|approved| Q
+    H -->|rejected| D
+    W[Go worker source / Python reference worker] -->|HTTP lease and execute| API
+    Q --> L[Transactional effect ledger]
+    L --> E[Event history]
+    E --> C[C CRC-32 codec]
+    C --> CPP[C++ streaming trace inspector]
+    CPP --> UI
+```
+
+| Technology | Actual responsibility |
+|---|---|
+| Python / FastAPI / Pydantic | Proposal adapter, policy checks, HTTP API, persistence and reference worker |
+| TypeScript / HTML / CSS | Review console, typed API contracts and trace controls |
+| SQL / SQLite WAL | Lease transaction, unique per-case effect, workflow state and durable trace |
+| C | Native IEEE CRC-32 library invoked with Python ctypes |
+| C++17 | Streaming trace inspector: sequence checks, CRC and duplicate effect detection |
+| Go | Concurrent HTTP worker implementation (source and unit-test included; not locally compiled) |
+| Node.js | TypeScript syntax stripping, browser asset build and JS syntax check |
+| Docker / Compose / GitHub Actions | Container and CI configuration; execution not verified here |
+
+## Why these design choices
+- **Proposal is not permission.** The model can propose anything, but independent policy bounds its simulated actions.
+- **Leases instead of an in-memory queue.** Pending jobs survive a server restart. A token validates the current lease; expired leases are recovered.
+- **Idempotency via database constraint.** One effect per case ID. The effect and audit event commit in one transaction. A crash between effect and acknowledgment is reconciled without a second effect.
+- **Bounded retries.** The worker retries only simulated failures with backoff and transitions exhausted work to dead.
+- **Native trace checks.** C supplies deterministic checksum computation and C++ checks the stream without loading all event rows at once (effect IDs are retained to detect repeats).
+- **Offline reproducibility.** No model key or real customer records are needed to reproduce the synthetic failure tests.
+
+## Verification and evidence
+```bash
+make test
+python3 -m scripts.benchmark
+python3 -m scripts.http_smoke
+python3 -m scripts.worker_smoke
+# With Playwright-managed Chromium (or specify a valid CHROMIUM_PATH):
+pip install playwright
+python3 -m playwright install chromium
+python3 -m scripts.browser_smoke
+# Optional real TS static checker:
+npm install --ignore-scripts
+npm run typecheck
+```
+See `docs/benchmark.json`, `docs/worker-smoke.json`, and `docs/VERIFICATION.md`. The benchmark is synthetic and advances a simulated clock in discrete steps; it is a correctness stress exercise, not a production latency or throughput measurement.
+
+## Limitations and next steps
+- Single-host SQLite, not a distributed database and not a production HA system. Concurrent writes serialize. No guarantee of exactly-once effects against a real third-party provider; use provider idempotency keys and reconciliation.
+- Per-case idempotency does not deduplicate two independently submitted cases.
+- Local demonstration lacks login, RBAC, tenant isolation, TLS and CSRF defenses. Scripts and worker endpoints are trusted locally. Never expose this prototype publicly as-is.
+- Trace CRC is not a cryptographic signature; truncation of the tail may be undetected. For real audit integrity use signed checkpoints and external append-only storage.
+- No real customer, refund, transfer, support ticket, model quality benchmark or live cloud deployment. Policy retrieval is lexical, and the real model adapter remains untested.
+- Go, Docker, actual Chromium UI testing, and static TypeScript typechecking require additional tooling. React, PostgreSQL, Kafka, Redis, Kubernetes and cloud hosting are not included; do not list them as implemented skills.
+- Next: integrate a sandbox tool provider, test its idempotency contract, authenticate reviewers, migrate persistence if justified, and validate with a small real-user pilot.
+
+## Provenance
+Original AI-assisted portfolio prototype. The included verification record documents the tests actually executed and those still pending. No customer or employment data is bundled; scenario data is synthetic.
