@@ -2,6 +2,7 @@ import tempfile, unittest, subprocess, json, os, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from fastapi.testclient import TestClient
 from relayproof.core import Store, Conflict, ROOT
@@ -50,6 +51,30 @@ class RelayTest(unittest.TestCase):
         old=self.s.lease();self.t+=11;new=self.s.lease()
         with self.assertRaises(Conflict):self.s.execute(id,old["token"])
         self.s.execute(id,new["token"]);self.assertEqual(self.s.snapshot()["effects"],1)
+    def test_lease_lifetime_starts_after_transaction_lock(self):
+        id=self.s.submit("escalate","escalate",0,"normal")
+        original_tx=self.s.tx
+        @contextmanager
+        def delayed_tx():
+            with original_tx() as c:
+                # Simulate waiting for SQLite's write lock longer than the lease TTL.
+                self.t+=self.s.lease_seconds+1
+                yield c
+        with patch.object(self.s,"tx",delayed_tx):
+            task=self.s.lease()
+        self.assertEqual(task["case_id"],id)
+        self.assertEqual(self.s.execute(id,task["token"])["result"],"done")
+        self.assertEqual(self.s.snapshot()["effects"],1)
+    def test_pending_approvals_remain_visible_in_snapshot(self):
+        pending=self.s.submit("old credit","credit",300,"normal")
+        for _ in range(100):
+            self.t+=1
+            self.s.submit("denied request","transfer",0,"normal")
+        snapshot=self.s.snapshot()
+        self.assertEqual(len(snapshot["cases"]),100)
+        self.assertEqual(snapshot["counts"]["approval"],1)
+        self.assertEqual(snapshot["cases"][0]["id"],pending)
+        self.assertEqual(snapshot["cases"][0]["state"],"approval")
     def test_parallel_workers_get_one_lease(self):
         self.s.submit("escalate","escalate",0,"normal")
         with ThreadPoolExecutor(max_workers=8) as pool: leases=list(pool.map(lambda _:self.s.lease(),range(8)))

@@ -18,7 +18,7 @@ function metric(label:string,value:number){const card=create("div",undefined,"me
 async function refresh(){
   const s=await api<Snapshot>("/api/state");
   el("metrics").replaceChildren(metric("Awaiting review",s.counts.approval||0),metric("Queued / leased",(s.counts.queued||0)+(s.counts.leased||0)),metric("Completed effects",s.effects),metric("Denied / dead",(s.counts.denied||0)+(s.counts.dead||0)));
-  el("case-count").textContent="Latest "+s.cases.length+" cases";const tbody=el("cases");tbody.replaceChildren();
+  el("case-count").textContent="Showing "+s.cases.length+" cases · pending approvals first";const tbody=el("cases");tbody.replaceChildren();
   for(const c of s.cases){
     const row=create("tr"), desc=create("td",c.description);
     desc.append(create("small",c.id+" · "+c.scenario));row.append(desc,create("td",c.action+(c.cents?" · "+c.cents+"¢":"")),create("td",c.policy));

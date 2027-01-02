@@ -63,8 +63,9 @@ class Store:
             self.event(c,id,"APPROVED" if approve else "REJECTED")
             if approve: c.execute("INSERT INTO jobs(case_id,state,available) VALUES(?,'queued',?)",(id,self.clock()))
     def lease(self):
-        now=self.clock()
         with self.tx() as c:
+            # SQLite may wait for another writer; use the clock after acquiring the lock.
+            now=self.clock()
             # Reconcile expired leases. An already persisted effect can be safely acknowledged.
             expired=c.execute("SELECT case_id,attempts FROM jobs WHERE state='leased' AND expires<=?",(now,)).fetchall()
             for row in expired:
@@ -81,7 +82,7 @@ class Store:
             if row is None: return None
             id=row["case_id"]; token=uuid.uuid4().hex
             c.execute("UPDATE jobs SET state='leased',attempts=attempts+1,token=?,expires=? WHERE case_id=?",
-                      (token,now+self.lease_seconds,id))
+                      (token,self.clock()+self.lease_seconds,id))
             c.execute("UPDATE cases SET state='leased' WHERE id=?",(id,))
             self.event(c,id,"LEASED",attempt=row["attempts"]+1)
             return {"case_id":id,"token":token,"attempt":row["attempts"]+1}
@@ -121,7 +122,10 @@ class Store:
         return {"result":"done"}
     def snapshot(self):
         with self.tx() as c:
-            return {"cases":[dict(r) for r in c.execute("SELECT * FROM cases ORDER BY created DESC,id LIMIT 100")],
+            return {"cases":[dict(r) for r in c.execute("""SELECT * FROM cases
+                        ORDER BY (state='approval') DESC,
+                                 CASE WHEN state='approval' THEN created END ASC,
+                                 created DESC,id LIMIT 100""")],
                     "events":[dict(r) for r in c.execute("SELECT * FROM events ORDER BY seq DESC LIMIT 200")],
                     "counts":{r[0]:r[1] for r in c.execute("SELECT state,COUNT(*) FROM cases GROUP BY state")},
                     "effects":c.execute("SELECT COUNT(*) FROM effects").fetchone()[0]}

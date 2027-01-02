@@ -15,7 +15,7 @@ make serve
 # Open http://127.0.0.1:8000 (API docs: /docs)
 ```
 
-In the browser choose a preset, submit a request, approve if required, and use **Process one job**. The **Verify** button runs the C++ trace inspector. To exercise parallel background processing, open a second terminal and run `make worker`.
+In the browser choose a preset, submit a request, approve if required, and use **Process one job**. The console shows up to 100 cases, with the oldest pending approvals first so they are not displaced by newer completed or denied cases. The **Verify** button runs the C++ trace inspector. To exercise parallel background processing, open a second terminal and run `make worker`.
 
 ### Demonstration script
 1. **Approval:** ask for store credit 300 cents. The worker cannot lease it until you approve; approving queues a simulated effect.
@@ -31,7 +31,7 @@ cd worker
 go test -race ./...
 go run . -workers 4
 ```
-Alternatively the included `compose.yaml` and Dockerfiles describe running the API and Go worker as two services: `docker compose up --build`. **Go compilation and Docker execution have not been verified in the original test environment**, which lacks both tools. Run the CI jobs or commands before representing those components as tested. The Python worker is a functional fallback using the same HTTP endpoints. An automated end-to-end worker smoke test covers approval, denial, retry, crash recovery and duplicate-effect checks. The same test is configured for the compiled Go worker and Compose services in CI.
+Alternatively the included `compose.yaml` and Dockerfiles describe running the API and Go worker as two services: `docker compose up --build`. The original local environment lacked these tools, but the [initial passing GitHub Actions run](https://github.com/superrrCode/superrrCode/actions/runs/53225019787) verified Go compilation, race tests, and the Compose worker smoke test. Check the latest run for the current revision. The Python worker is a functional fallback using the same HTTP endpoints. An automated end-to-end worker smoke test covers approval, denial, retry, crash recovery and duplicate-effect checks. The same test is configured for the compiled Go worker and Compose services in CI.
 
 ### Optional LLM adapter
 Default planner is deterministic and reproducible, not an LLM. The API also supports `planner: "model"` for an operator-configured, trusted OpenAI-compatible **chat completions** endpoint (e.g. a local model). Set `RELAY_MODEL_URL`, `RELAY_MODEL`, and optionally `RELAY_MODEL_KEY` before starting the server. Do not send sensitive information to third-party endpoints. Example:
@@ -68,13 +68,13 @@ flowchart TD
 | SQL / SQLite WAL | Lease transaction, unique per-case effect, workflow state and durable trace |
 | C | Native IEEE CRC-32 library invoked with Python ctypes |
 | C++17 | Streaming trace inspector: sequence checks, CRC and duplicate effect detection |
-| Go | Concurrent HTTP worker implementation (source and unit-test included; not locally compiled) |
+| Go | Concurrent HTTP worker implementation with race tests and HTTP smoke test in CI |
 | Node.js | TypeScript syntax stripping, browser asset build and JS syntax check |
-| Docker / Compose / GitHub Actions | Container and CI configuration; execution not verified here |
+| Docker / Compose / GitHub Actions | Container configuration and end-to-end Compose verification in CI |
 
 ## Why these design choices
 - **Proposal is not permission.** The model can propose anything, but independent policy bounds its simulated actions.
-- **Leases instead of an in-memory queue.** Pending jobs survive a server restart. A token validates the current lease; expired leases are recovered.
+- **Leases instead of an in-memory queue.** Pending jobs survive a server restart. A token validates the current lease; expired leases are recovered. A new lease starts after the database write lock is acquired, not while a worker is waiting.
 - **Idempotency via database constraint.** One effect per case ID. The effect and audit event commit in one transaction. A crash between effect and acknowledgment is reconciled without a second effect.
 - **Bounded retries.** The worker retries only simulated failures with backoff and transitions exhausted work to dead.
 - **Native trace checks.** C supplies deterministic checksum computation and C++ checks the stream without loading all event rows at once (effect IDs are retained to detect repeats).
@@ -102,7 +102,7 @@ See `docs/benchmark.json`, `docs/worker-smoke.json`, and `docs/VERIFICATION.md`.
 - Local demonstration lacks login, RBAC, tenant isolation, TLS and CSRF defenses. Scripts and worker endpoints are trusted locally. Never expose this prototype publicly as-is.
 - Trace CRC is not a cryptographic signature; truncation of the tail may be undetected. For real audit integrity use signed checkpoints and external append-only storage.
 - No real customer, refund, transfer, support ticket, model quality benchmark or live cloud deployment. Policy retrieval is lexical, and the real model adapter remains untested.
-- Go, Docker, actual Chromium UI testing, and static TypeScript typechecking require additional tooling. React, PostgreSQL, Kafka, Redis, Kubernetes and cloud hosting are not included; do not list them as implemented skills.
+- Go, Docker, actual Chromium UI testing, and static TypeScript typechecking require additional tooling locally; see the [branch-scoped CI runs](https://github.com/superrrCode/superrrCode/actions?query=branch%3Arelayproof) for verification. React, PostgreSQL, Kafka, Redis, Kubernetes and cloud hosting are not included; do not list them as implemented skills.
 - Next: integrate a sandbox tool provider, test its idempotency contract, authenticate reviewers, migrate persistence if justified, and validate with a small real-user pilot.
 
 ## Provenance
